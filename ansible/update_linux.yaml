@@ -15,9 +15,79 @@
     ansible_become_flags: '--stdin -H -S'
     ansible_pty: yes
 
+    automation_user: ansible
+    automation_pubkey_file: "{{ playbook_dir }}/.ssh_pub"
+
   tasks:
     - name: Gather system facts
       ansible.builtin.setup:
+
+    # --- Ansible account ---
+    - name: create ansible account
+      become: yes
+      block:
+        - name: Create technical user
+          ansible.builtin.user:
+            name: "{{ automation_user }}"
+            shell: /bin/bash
+            create_home: yes
+            password_lock: yes
+
+        - name: Upload public key
+          ansible.posix.authorized_key:
+            user: "{{ automation_user }}"
+            key: "{{ lookup('ansible.builtin.file', automation_pubkey_file) }}"
+            key_options: "{{ automation_key_options | default(omit) }}"
+            exclusive: yes
+
+        - name: Prevent dpkg from prompting about config files during upgrade
+          ansible.builtin.copy:
+            dest: /etc/apt/apt.conf.d/90-noninteractive-conffiles
+            owner: root
+            group: root
+            mode: '0644'
+            content: |
+              Dpkg::Options {
+                 "--force-confdef";
+                 "--force-confold";
+              };
+
+        - name: Ensure sudo is installed
+          ansible.builtin.apt:
+            name: sudo
+            state: present
+            update_cache: yes
+
+        - name: Sudoers - only apt and reboot commands
+          ansible.builtin.copy:
+            dest: "/etc/sudoers.d/90-{{ automation_user }}"
+            owner: root
+            group: root
+            mode: '0440'
+            validate: '/usr/sbin/visudo -cf %s'
+            content: |
+              Defaults:{{ automation_user }} !requiretty
+              Defaults:{{ automation_user }} env_keep += "DEBIAN_FRONTEND LC_ALL"
+              Cmnd_Alias AUTOMATION_APT = /usr/bin/apt-get update, \
+                                          /usr/bin/apt-get -y upgrade, \
+                                          /usr/bin/apt-get -y dist-upgrade, \
+                                          /usr/bin/apt-get -y autoremove
+              Cmnd_Alias AUTOMATION_REBOOT = /usr/sbin/shutdown -r now, \
+                                             /sbin/shutdown -r now
+              {{ automation_user }} ALL=(root) NOPASSWD: AUTOMATION_APT, AUTOMATION_REBOOT
+
+        - name: SSH 
+          ansible.builtin.blockinfile:
+            path: /etc/ssh/sshd_config
+            marker: "# {mark} ANSIBLE MANAGED - {{ automation_user }}"
+            insertafter: EOF
+            block: |
+              Match User {{ automation_user }}
+                  AuthenticationMethods publickey
+            validate: '/usr/sbin/sshd -t -f %s'
+            backup: yes
+          notify: reload sshd
+
 
     # --- IPV 6 ---
     - name: Disable IPv6 if enabled
@@ -108,3 +178,9 @@
       ansible.builtin.command: update-grub
       become: yes          
       when: ansible_os_family == "Debian"  
+
+    - name: reload sshd
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+      become: yes
