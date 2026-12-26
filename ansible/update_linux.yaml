@@ -66,7 +66,6 @@
             mode: '0440'
             validate: '/usr/sbin/visudo -cf %s'
             content: |
-              Defaults:{{ automation_user }} !requiretty
               Defaults:{{ automation_user }} env_keep += "DEBIAN_FRONTEND LC_ALL"
               Cmnd_Alias AUTOMATION_APT = /usr/bin/apt-get update, \
                                           /usr/bin/apt-get -y upgrade, \
